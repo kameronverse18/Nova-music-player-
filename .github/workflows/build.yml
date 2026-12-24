@@ -1,0 +1,32 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and package
+        run: |
+          mkdir -p Payload/Nova.app
+          xcrun -sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios16.0 App.swift -o Payload/Nova.app/Nova
+          P=Payload/Nova.app/Info.plist
+          plutil -create xml1 $P
+          plutil -insert CFBundleIdentifier -string com.example.nova $P
+          plutil -insert CFBundleExecutable -string Nova $P
+          plutil -insert CFBundleName -string Nova $P
+          plutil -insert CFBundlePackageType -string APPL $P
+          plutil -insert CFBundleVersion -string 1 $P
+          plutil -insert CFBundleShortVersionString -string 1.0 $P
+          plutil -insert MinimumOSVersion -string 16.0 $P
+          plutil -insert CFBundleSupportedPlatforms -json '["iPhoneOS"]' $P
+          plutil -insert UIDeviceFamily -json '[1]' $P
+          plutil -insert UILaunchScreen -json '{}' $P
+          plutil -insert UIBackgroundModes -json '["audio"]' $P
+          zip -r Nova.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nova
+          path: Nova.ipa
