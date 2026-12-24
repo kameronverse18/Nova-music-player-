@@ -10,6 +10,9 @@ struct Song: Codable, Identifiable, Equatable {
     var title: String
     var artist = "Unknown artist"
     var liked = false
+    var remote: String? = nil
+    var cover: String? = nil
+    var length: Double? = nil
 }
 
 struct Playlist: Codable, Identifiable {
@@ -30,19 +33,25 @@ let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask
 func fileURL(_ name: String) -> URL { docs.appendingPathComponent(name) }
 
 @MainActor
-final class Store: NSObject, ObservableObject, AVAudioPlayerDelegate {
+final class Store: NSObject, ObservableObject {
     @Published var data = Saved() { didSet { save() } }
     @Published var current: Song?
     @Published var playing = false
     @Published var shuffle = false
-    var queue: [UUID] = []
-    var player: AVAudioPlayer?
+    var queue: [Song] = []
+    let player = AVPlayer()
+    var time: Double { let t = player.currentTime().seconds; return t.isFinite ? t : 0 }
+    var duration: Double {
+        let d = player.currentItem?.duration.seconds ?? .nan
+        return d.isFinite ? d : (current?.length ?? 0)
+    }
 
     override init() {
         super.init()
         if let raw = try? Data(contentsOf: fileURL("nova.json")),
            let old = try? JSONDecoder().decode(Saved.self, from: raw) { data = old }
         try? AVAudioSession.sharedInstance().setCategory(.playback)
+        NotificationCenter.default.addObserver(self, selector: #selector(ended(_:)), name: .AVPlayerItemDidPlayToEndTime, object: nil)
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
         c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
@@ -81,65 +90,87 @@ final class Store: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func play(_ song: Song, from list: [Song]) {
-        queue = list.map { $0.id }
+        queue = list
         start(song)
     }
 
     func start(_ song: Song) {
-        guard let p = try? AVAudioPlayer(contentsOf: fileURL(song.file)) else { return }
-        player?.stop()
-        player = p
-        p.delegate = self
+        var url = fileURL(song.file)
+        if let id = song.remote {
+            guard let online = Audius.url("tracks/\(id)/stream") else { return }
+            url = online
+        }
+        player.replaceCurrentItem(with: AVPlayerItem(url: url))
         current = song
         resume()
     }
 
     func resume() {
-        guard let p = player else { return }
+        guard current != nil else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
-        p.play()
+        player.play()
         playing = true
         nowPlaying()
     }
 
-    func pause() { player?.pause(); playing = false; nowPlaying() }
+    func pause() { player.pause(); playing = false; nowPlaying() }
     func toggle() { playing ? pause() : resume() }
 
-    func seek(_ time: Double) { player?.currentTime = time; nowPlaying() }
+    func seek(_ t: Double) {
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600)) { _ in
+            Task { @MainActor in self.nowPlaying() }
+        }
+    }
 
     func step(_ by: Int) {
         guard let now = current, !queue.isEmpty else { return }
-        var i = queue.firstIndex(of: now.id) ?? 0
+        var i = queue.firstIndex { $0.id == now.id } ?? 0
         if shuffle && queue.count > 1 {
             i = queue.indices.filter { $0 != i }.randomElement() ?? i
         } else {
             i = (i + by + queue.count) % queue.count
         }
-        if let next = data.songs.first(where: { $0.id == queue[i] }) { start(next) }
+        start(queue[i])
+    }
+
+    @objc nonisolated func ended(_ note: Notification) {
+        let item = note.object as? AVPlayerItem
+        Task { @MainActor in
+            if item === self.player.currentItem { self.step(1) }
+        }
     }
 
     func nowPlaying() {
-        guard let s = current, let p = player else { return }
+        guard let s = current else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: s.title,
             MPMediaItemPropertyArtist: s.artist,
-            MPMediaItemPropertyPlaybackDuration: p.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: p.currentTime,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: time,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
         ]
     }
 
-    func like(_ id: UUID) {
-        if let i = data.songs.firstIndex(where: { $0.id == id }) { data.songs[i].liked.toggle() }
+    func keep(_ song: Song) {
+        if !data.songs.contains(where: { $0.id == song.id }) { data.songs.append(song) }
     }
 
+    func like(_ song: Song) {
+        keep(song)
+        if let i = data.songs.firstIndex(where: { $0.id == song.id }) { data.songs[i].liked.toggle() }
+    }
+
+    func isLiked(_ id: UUID?) -> Bool { data.songs.first { $0.id == id }?.liked == true }
+
     func delete(_ song: Song) {
-        if current?.id == song.id { player?.stop(); player = nil; current = nil; playing = false }
-        queue.removeAll { $0 == song.id }
+        if current?.id == song.id { player.replaceCurrentItem(with: nil); current = nil; playing = false }
+        queue.removeAll { $0.id == song.id }
         data.songs.removeAll { $0.id == song.id }
         for i in data.playlists.indices { data.playlists[i].songs.removeAll { $0 == song.id } }
-        try? FileManager.default.removeItem(at: fileURL(song.file))
-        try? FileManager.default.removeItem(at: fileURL(song.id.uuidString + ".art"))
+        if song.remote == nil {
+            try? FileManager.default.removeItem(at: fileURL(song.file))
+            try? FileManager.default.removeItem(at: fileURL(song.id.uuidString + ".art"))
+        }
     }
 
     func setBackground(_ raw: Data, video: Bool) {
@@ -153,10 +184,6 @@ final class Store: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func removeBackground() {
         if let old = data.background { try? FileManager.default.removeItem(at: fileURL(old)) }
         data.background = nil
-    }
-
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.step(1) }
     }
 }
 
@@ -211,6 +238,8 @@ struct Art: View {
         Group {
             if let s = song, let img = UIImage(contentsOfFile: fileURL(s.id.uuidString + ".art").path) {
                 Image(uiImage: img).resizable().scaledToFill()
+            } else if let link = song?.cover, let url = URL(string: link) {
+                AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.indigo }
             } else {
                 Color.indigo.overlay(Image(systemName: "music.note").font(.system(size: size * 0.4)))
             }
@@ -241,11 +270,13 @@ struct SongList: View {
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
                         Menu {
-                            Button(song.liked ? "Unlike" : "Like") { store.like(song.id) }
+                            Button(store.isLiked(song.id) ? "Unlike" : "Like") { store.like(song) }
+                            Button("Save to library") { store.keep(song) }
                             ForEach(store.data.playlists) { p in
                                 Button("Add to " + p.name) {
                                     if let i = store.data.playlists.firstIndex(where: { $0.id == p.id }),
                                        !store.data.playlists[i].songs.contains(song.id) {
+                                        store.keep(song)
                                         store.data.playlists[i].songs.append(song.id)
                                     }
                                 }
@@ -361,18 +392,79 @@ struct Library: View {
     }
 }
 
+enum Audius {
+    static func url(_ path: String, _ query: [String: String] = [:]) -> URL? {
+        var parts = URLComponents(string: "https://api.audius.co/v1/" + path)
+        var all = query
+        all["app_name"] = "Nova"
+        let key = UserDefaults.standard.string(forKey: "audiusKey") ?? ""
+        if !key.isEmpty { all["api_key"] = key.trimmingCharacters(in: .whitespacesAndNewlines) }
+        parts?.queryItems = all.map { URLQueryItem(name: $0.key, value: $0.value) }
+        return parts?.url
+    }
+
+    struct Response: Decodable { let data: [Track] }
+    struct User: Decodable { let name: String }
+    struct Track: Decodable {
+        let id: String
+        let title: String
+        let user: User
+        let duration: Double?
+        let artwork: [String: AnyString]?
+    }
+    struct AnyString: Decodable {
+        let value: String?
+        init(from decoder: Decoder) throws { value = try? decoder.singleValueContainer().decode(String.self) }
+    }
+
+    static func find(_ text: String) async throws -> [Song] {
+        let link = text.isEmpty ? url("tracks/trending") : url("tracks/search", ["query": text])
+        guard let link else { return [] }
+        let (raw, reply) = try await URLSession.shared.data(from: link)
+        guard (reply as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(Response.self, from: raw).data.map {
+            Song(file: "", title: $0.title, artist: $0.user.name, remote: $0.id,
+                 cover: $0.artwork?["480x480"]?.value, length: $0.duration)
+        }
+    }
+}
+
 struct Search: View {
     @EnvironmentObject var store: Store
     @State private var text = ""
+    @State private var online = true
+    @State private var found: [Song] = []
+    @State private var message = ""
+
     var body: some View {
         VStack {
-            TextField("Search your songs", text: $text)
+            Picker("Where", selection: $online) {
+                Text("Online").tag(true)
+                Text("My music").tag(false)
+            }.pickerStyle(.segmented).padding(.horizontal)
+            TextField(online ? "Search Audius" : "Search your songs", text: $text)
                 .padding(12)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.horizontal)
-            SongList(songs: store.data.songs.filter {
-                text.isEmpty || $0.title.localizedCaseInsensitiveContains(text) || $0.artist.localizedCaseInsensitiveContains(text)
-            })
+            if online {
+                if !message.isEmpty { Text(message).font(.caption).padding(.horizontal) }
+                SongList(songs: found.map { song in store.data.songs.first { $0.remote == song.remote } ?? song })
+            } else {
+                SongList(songs: store.data.songs.filter {
+                    text.isEmpty || $0.title.localizedCaseInsensitiveContains(text) || $0.artist.localizedCaseInsensitiveContains(text)
+                })
+            }
+        }
+        .task(id: text) {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+            message = "Loading..."
+            do {
+                found = try await Audius.find(text)
+                message = found.isEmpty ? "Nothing found" : ""
+            } catch {
+                if !Task.isCancelled { message = "Couldn't reach Audius. Check your internet, or add an API key in Settings." }
+            }
         }
     }
 }
@@ -382,6 +474,7 @@ struct Settings: View {
     @Environment(\.dismiss) var dismiss
     @State private var pick: PhotosPickerItem?
     @State private var loading = false
+    @AppStorage("audiusKey") private var key = ""
     var body: some View {
         NavigationStack {
             Form {
@@ -395,6 +488,11 @@ struct Settings: View {
                         }
                         Button("Remove background", role: .destructive) { store.removeBackground() }
                     }
+                }
+                Section("Online music") {
+                    TextField("Audius API key (only if search fails)", text: $key)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                 }
             }
             .navigationTitle("Settings")
@@ -431,14 +529,14 @@ struct Player: View {
                 Text(store.current?.artist ?? "").foregroundStyle(.secondary)
             }
             VStack {
-                Slider(value: $time, in: 0...max(store.player?.duration ?? 1, 1)) { editing in
+                Slider(value: $time, in: 0...max(store.duration, 1)) { editing in
                     dragging = editing
                     if !editing { store.seek(time) }
                 }
                 HStack {
                     Text(clock(time))
                     Spacer()
-                    Text(clock(store.player?.duration ?? 0))
+                    Text(clock(store.duration))
                 }.font(.caption)
             }
             HStack(spacing: 36) {
@@ -450,8 +548,8 @@ struct Player: View {
                     Image(systemName: store.playing ? "pause.fill" : "play.fill").font(.largeTitle).frame(width: 40)
                 }
                 Button { store.step(1) } label: { Image(systemName: "forward.fill") }
-                Button { if let s = store.current { store.like(s.id) } } label: {
-                    Image(systemName: store.data.songs.first { $0.id == store.current?.id }?.liked == true ? "heart.fill" : "heart")
+                Button { if let s = store.current { store.like(s) } } label: {
+                    Image(systemName: store.isLiked(store.current?.id) ? "heart.fill" : "heart")
                 }
             }
             .font(.title2)
@@ -461,8 +559,8 @@ struct Player: View {
         .padding(30)
         .background(Backdrop())
         .presentationDragIndicator(.visible)
-        .onAppear { time = store.player?.currentTime ?? 0 }
-        .onReceive(tick) { _ in if !dragging { time = store.player?.currentTime ?? 0 } }
+        .onAppear { time = store.time }
+        .onReceive(tick) { _ in if !dragging { time = store.time } }
     }
 }
 
