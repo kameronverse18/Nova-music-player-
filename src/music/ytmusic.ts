@@ -441,12 +441,12 @@ export async function getUpNext(videoId: string): Promise<Song[]> {
   // so the log shows what was skipped and why (and whether the type is there at all)
   if (variants) {
     try {
-      (require('../data/applog') as typeof import('../data/applog')).log('music', `radio: skipped ${variants} versions of the same song`);
+      (require('../../data/applog') as typeof import('../data/applog')).log('music', `radio: skipped ${variants} versions of the same song`);
     } catch {}
   }
   if (dropped.length) {
     try {
-      (require('../data/applog') as typeof import('../data/applog')).log('music', `radio: skipped ${dropped.length} non-music: ${dropped.slice(0, 5).join(' · ')}`);
+      (require('../../data/applog') as typeof import('../data/applog')).log('music', `radio: skipped ${dropped.length} non-music: ${dropped.slice(0, 5).join(' · ')}`);
     } catch {}
   }
   return out;
