@@ -1,6 +1,6 @@
 import './polyfills';
 import { Innertube, Platform } from 'youtubei.js';
-import { log as note } from '../data/applog';
+import { log as note } from '../../data/applog';
 
 export interface Song {
   id: string;
