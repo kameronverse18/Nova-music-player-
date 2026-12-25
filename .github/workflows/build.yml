@@ -1,5 +1,6 @@
 
-name: Build IPA
+name: Build Nova IPA
+
 on:
   push:
   workflow_dispatch:
@@ -7,32 +8,44 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Compile and package
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Check TypeScript
+        run: npm run typecheck
+
+      - name: Generate iOS project
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Build Nova for iPhone
         run: |
-          mkdir -p Payload/Nova.app
-          xcrun -sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios26.0 legacy/App.swift -o Payload/Nova.app/Nova
+          xcodebuild \
+            -workspace ios/Nova.xcworkspace \
+            -scheme Nova \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
 
-          P=Payload/Nova.app/Info.plist
-          plutil -create xml1 $P
-          plutil -insert CFBundleIdentifier -string com.example.nova $P
-          plutil -insert CFBundleExecutable -string Nova $P
-          plutil -insert CFBundleName -string Nova $P
-          plutil -insert CFBundlePackageType -string APPL $P
-          plutil -insert CFBundleVersion -string 1 $P
-          plutil -insert CFBundleShortVersionString -string 1.0 $P
-          plutil -insert MinimumOSVersion -string 26.0 $P
-          plutil -insert CFBundleSupportedPlatforms -json '["iPhoneOS"]' $P
-          plutil -insert UIDeviceFamily -json '[1]' $P
-          plutil -insert UILaunchScreen -json '{}' $P
-          plutil -insert UIBackgroundModes -json '["audio"]' $P
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Nova.app Payload/
           zip -r Nova.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
         with:
-          name: Nova
+          name: Nova-unsigned-IPA-for-LiveContainer
           path: Nova.ipa
-
-        
