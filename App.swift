@@ -564,22 +564,99 @@ struct Player: View {
     }
 }
 
-struct Root: View {
-    @EnvironmentObject var store: Store
-    @State private var tab = 0
-    @State private var settings = false
-    @State private var full = false
+struct Dock: View {
+    @Binding var tab: Int
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Namespace private var pill
 
-    func tabButton(_ i: Int, _ icon: String, _ name: String) -> some View {
-        Button { tab = i } label: {
+    var body: some View {
+        HStack(spacing: 10) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 0) {
+                    item(0, "house.fill", "Home")
+                    item(1, "music.note.list", "Library")
+                    item(2, "magnifyingglass", "Search")
+                }
+                .padding(4)
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+            Button { tab = 2 } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.title2)
+                    .frame(width: 60, height: 60)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            .buttonStyle(PressStyle())
+        }
+        .padding(.horizontal)
+    }
+
+    func item(_ i: Int, _ icon: String, _ name: String) -> some View {
+        Button { select(i) } label: {
             VStack(spacing: 2) {
                 Image(systemName: icon).font(.title3)
                 Text(name).font(.caption2.bold())
             }
             .frame(maxWidth: .infinity, minHeight: 52)
-            .background(tab == i ? Color.white.opacity(0.15) : .clear, in: Capsule())
+            .background {
+                if tab == i {
+                    Capsule().fill(.white.opacity(0.18)).matchedGeometryEffect(id: "pill", in: pill)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+    }
+
+    func select(_ i: Int) {
+        let change = { tab = i }
+        if reduceMotion { change() }
+        else { withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 1.0)) { change() } }
+    }
+}
+
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+struct MiniBar: View {
+    @EnvironmentObject var store: Store
+    let open: () -> Void
+    var body: some View {
+        if let song = store.current {
+            HStack {
+                Button(action: open) {
+                    HStack {
+                        Art(song: song, size: 40)
+                        VStack(alignment: .leading) {
+                            Text(song.title).bold().lineLimit(1)
+                            Text(song.artist).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }.contentShape(Rectangle())
+                }.buttonStyle(PressStyle())
+                Button { store.toggle() } label: {
+                    Image(systemName: store.playing ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44)
+                }
+                Button { store.step(1) } label: { Image(systemName: "forward.fill").font(.title2).frame(width: 44, height: 44) }
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.horizontal)
         }
     }
+}
+
+struct Root: View {
+    @EnvironmentObject var store: Store
+    @State private var tab = 0
+    @State private var settings = false
+    @State private var full = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -593,42 +670,8 @@ struct Root: View {
                 if tab == 0 { Home() } else if tab == 1 { Library() } else { Search() }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            if let song = store.current {
-                HStack {
-                    Button { full = true } label: {
-                        HStack {
-                            Art(song: song, size: 44)
-                            VStack(alignment: .leading) {
-                                Text(song.title).bold().lineLimit(1)
-                                Text(song.artist).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    Button { store.toggle() } label: {
-                        Image(systemName: store.playing ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44)
-                    }
-                    Button { store.step(1) } label: { Image(systemName: "forward.fill").font(.title2) }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(.horizontal)
-            }
-
-            HStack {
-                HStack {
-                    tabButton(0, "house.fill", "Home")
-                    tabButton(1, "music.note.list", "Library")
-                }
-                .padding(4)
-                .background(.ultraThinMaterial, in: Capsule())
-                Button { tab = 2 } label: {
-                    Image(systemName: "magnifyingglass").font(.title2)
-                        .frame(width: 60, height: 60)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-            }
-            .padding(.horizontal)
+            MiniBar { full = true }
+            Dock(tab: $tab)
         }
         .tint(.white)
         .background(Backdrop())
