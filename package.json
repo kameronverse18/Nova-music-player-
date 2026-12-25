@@ -1,0 +1,25 @@
+{
+  "name": "nova-music-player",
+  "version": "1.0.0",
+  "private": true,
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.2.0",
+    "expo": "~58.0.0",
+    "expo-audio": "*",
+    "expo-file-system": "*",
+    "expo-status-bar": "~3.0.0",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "youtubei.js": "^16.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.0",
+    "typescript": "~5.9.2"
+  }
+}
