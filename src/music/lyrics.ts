@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { Track } from '../data/mock';
-import { crumb } from '../data/applog';
+import type { Track } from '../../data/mock';
+import { crumb } from '../../data/applog';
 
 export type LyricLine = { t: number | null; text: string };
 export type Lyrics = { synced: boolean; lines: LyricLine[]; source?: string }; // source: lời lấy từ đâu (hiện nhỏ ở cuối lời)
