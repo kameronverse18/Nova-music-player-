@@ -12,7 +12,7 @@ interface ICache {
 // Startup diagnostics (log 23/11: iPhone 8 Plus froze 11 s and JS memory hit 264 MB while preparing playback)
 function cacheLog(msg: string) {
   try {
-    (require('../data/applog') as typeof import('../data/applog')).log('music', `bộ nhớ đệm player: ${msg}`);
+    (require('../../data/applog') as typeof import('../data/applog')).log('music', `bộ nhớ đệm player: ${msg}`);
   } catch {}
 }
 
